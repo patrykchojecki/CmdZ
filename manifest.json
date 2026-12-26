@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CmdZ",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Press Command+Z on Mac or Ctrl+Z on Windows and Linux to reopen the last closed tab when the page has nothing to undo.",
   "homepage_url": "https://github.com/patrykchojecki/CmdZ",
   "minimum_chrome_version": "96",

@@ -4,7 +4,7 @@ This file contains the copy, disclosures, assets, and final manual steps needed 
 
 ## Package
 
-[CmdZ 1.1.0](dist/CmdZ-1.1.0.zip) contains the manifest, service worker, content
+[CmdZ 1.1.1](dist/CmdZ-1.1.1.zip) contains the manifest, service worker, content
 script and four PNG icons. To prepare another version, update the version in
 the manifest and run `./scripts/package-extension.sh`. Test the extracted ZIP
 as described in [Contributing](CONTRIBUTING.md).

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="icons/icon.svg" width="96" height="96" alt="CmdZ icon">
+  <img src="icons/icon-768.png" width="96" height="96" alt="CmdZ icon">
 </p>
 
 <h1 align="center">CmdZ</h1>
@@ -22,7 +22,7 @@ account, analytics, or runtime dependencies.
 
 ## Install
 
-1. Download [CmdZ 1.1.0](dist/CmdZ-1.1.0.zip) and extract the ZIP into a folder
+1. Download [CmdZ 1.1.1](dist/CmdZ-1.1.1.zip) and extract the ZIP into a folder
    you plan to keep. You can also use the root of a repository checkout.
 2. Open `chrome://extensions` in desktop Chrome and enable **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`.
@@ -59,7 +59,7 @@ unused press sends a request to the extension worker. The worker restores
 the tab by session ID and processes simultaneous requests in order.
 
 The worker also attaches listeners to open pages when CmdZ is installed,
-updated, reloaded or re-enabled. CmdZ 1.1.0 uses no polling timers or hidden
+updated, reloaded or re-enabled. CmdZ 1.1.1 uses no polling timers or hidden
 frames. It supports Chrome 96 and newer. See [Support](SUPPORT.md) for
 site access, editor limitations and troubleshooting.
 

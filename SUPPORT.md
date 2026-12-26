@@ -8,7 +8,7 @@ shortcut. Custom editors can handle Undo privately without any of these
 signals. CmdZ cannot inspect their private histories.
 
 If a tab opens unexpectedly, check that only one copy of CmdZ is enabled at
-`chrome://extensions`. Update to [CmdZ 1.1.0](dist/CmdZ-1.1.0.zip), click
+`chrome://extensions`. Update to [CmdZ 1.1.1](dist/CmdZ-1.1.1.zip), click
 **Reload** on its extension card and refresh the affected page once. This
 also clears any listeners left in a page by older versions.
 
