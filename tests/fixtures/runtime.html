@@ -38,6 +38,11 @@
       <input id="hidden-beforeinput">
     </label>
 
+    <label>
+      Hides both native Undo events from listeners installed later
+      <input id="hidden-undo">
+    </label>
+
     <iframe
       id="docs-frame"
       title="Editable child frame"
@@ -57,6 +62,13 @@
       document.getElementById("canceled-beforeinput").addEventListener("beforeinput", (event) => {
         if (event.inputType === "historyUndo") event.preventDefault();
       });
+      for (const type of ["beforeinput", "input"]) {
+        window.addEventListener(type, (event) => {
+          if (event.target.id === "hidden-undo" && event.inputType === "historyUndo") {
+            event.stopImmediatePropagation();
+          }
+        }, true);
+      }
 
       window.addEventListener(
         "keydown",

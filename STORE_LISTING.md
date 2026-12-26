@@ -4,7 +4,10 @@ This file contains the copy, disclosures, assets, and final manual steps needed 
 
 ## Package
 
-The released package is [`dist/CmdZ-1.0.6.zip`](dist/CmdZ-1.0.6.zip). It is a snapshot, not a build of the current working tree. Before publishing source changes, prepare a new version and run `./scripts/package-extension.sh`. The archive contains `manifest.json` at its root and only the files Chrome needs at runtime.
+[CmdZ 1.1.0](dist/CmdZ-1.1.0.zip) contains the manifest, service worker, content
+script and four PNG icons. To prepare another version, update the version in
+the manifest and run `./scripts/package-extension.sh`. Test the extracted ZIP
+as described in [Contributing](CONTRIBUTING.md).
 
 ## Store Listing tab
 
@@ -19,25 +22,21 @@ CmdZ
 **Summary** — sourced from `manifest.json`
 
 ```text
-Reopen closed tabs with Command+Z without overriding page undo.
+Press Command+Z on Mac or Ctrl+Z on Windows and Linux to reopen the last closed tab when the page has nothing to undo.
 ```
 
 **Detailed description**
 
 ```text
-Recover the last tab you closed in Chrome without sacrificing Undo on a website.
+Close a tab by mistake? Press Command+Z on Mac or Ctrl+Z on Windows and Linux to bring it back, including its Back history. Press again to reopen the next tab.
 
-Press Command+Z on macOS or Ctrl+Z on Windows and Linux. CmdZ first gives the website its normal Undo shortcut. If Chrome reports native Undo or the page cancels the shortcut, CmdZ steps aside. Otherwise, CmdZ restores your most recently closed individual tab. Native text fields and content-editable areas still restore after Chrome's Undo history is exhausted without requiring focus to move.
+CmdZ gives editors first chance at Undo. If Chrome has a native edit to undo or the website cancels the shortcut, the tab stays closed. Once a field's native history is empty, press again to bring the tab back without moving your cursor.
 
-The Command+Z behavior is inspired by Safari on macOS. A toolbar button is also available for direct tab restoration.
+Inspired by Safari on macOS, CmdZ works without a popup, account or configuration. It never reads field values or page text. There are no ads, trackers or network requests.
 
-- Reopens the most recently closed individual tab
-- Respects native Undo events and shortcuts canceled by web editors
-- Never reads typed text, field values, or page contents
-- No tracking, ads, accounts, or network requests
-- No popup, configuration, or third-party dependencies
+Click the toolbar button to restore a tab directly from New Tab, Chrome settings, the Chrome Web Store or a local file. The shortcut runs inside web pages and cannot act in the address bar or browser controls.
 
-Chrome does not allow the page-level shortcut listener on the New Tab page, internal chrome:// pages, the Chrome Web Store, the omnibox, or browser UI. Local files are outside CmdZ's site access. Use the CmdZ toolbar button in those contexts. Chrome does not expose custom editors' private Undo stacks, and editors that handle Undo without canceling the shortcut or expose no native Undo events cannot be recognized reliably. Closed windows are skipped.
+Some custom editors handle Undo privately without signaling it to Chrome. CmdZ can only recognize native Undo and canceled shortcuts. It restores individual tabs in Chrome's recent sessions, skips closed windows and is disabled in Incognito.
 ```
 
 **Category**
@@ -103,13 +102,13 @@ The sessions permission is required to request Chrome's recently closed sessions
 **`scripting` permission justification**
 
 ```text
-The scripting permission lets CmdZ attach its packaged shortcut listener to HTTP and HTTPS pages that were already open when the extension was installed, updated, or reloaded. It executes only content.js bundled in the reviewed extension package and never downloads or executes remote code.
+The scripting permission lets CmdZ attach its packaged shortcut listener to HTTP and HTTPS pages that were already open when the extension was installed, updated, reloaded or re-enabled, and at browser startup. It executes only content.js bundled in the reviewed extension package and never downloads or executes remote code.
 ```
 
 **Site access justification**
 
 ```text
-CmdZ runs a small local shortcut listener on HTTP and HTTPS pages so it can leave Command+Z or Ctrl+Z untouched when the page initiates native Undo or explicitly handles the shortcut. This page-level handling is necessary because a browser-scoped extension command would consume the shortcut before web editors receive it. The listener checks only trusted Undo shortcut events, whether the page prevented the shortcut, and whether Chrome emitted a historyUndo event. It never reads typed text, focused elements, field values, or document contents, and it stores or transmits nothing. Site access also lets CmdZ reattach the packaged listener to pages that remain open across extension updates or reloads.
+CmdZ runs a local shortcut listener on HTTP and HTTPS pages and their eligible frames. A browser-wide command would intercept Undo before web editors receive it. For a trusted Undo shortcut, CmdZ checks a boolean for native Undo availability, whether the page canceled the shortcut and whether Chrome emitted a historyUndo event. It never reads typed text, focused elements, field values or document contents. Site access also lets CmdZ reattach the packaged listener to open pages when the extension restarts.
 ```
 
 **Remote code**

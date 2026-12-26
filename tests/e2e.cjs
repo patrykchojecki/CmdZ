@@ -23,6 +23,92 @@ const {
 const modifier = process.platform === "darwin" ? "Meta" : "Control";
 const undo = `${modifier}+z`;
 
+async function launchBrowser(profile = "") {
+  const context = await chromium.launchPersistentContext(profile, {
+    executablePath: chromeBinary,
+    headless: true,
+    ignoreDefaultArgs: ["--disable-extensions"],
+    args: ["--enable-unsafe-extension-debugging"],
+  });
+  context.setDefaultTimeout(10000);
+  context.setDefaultNavigationTimeout(10000);
+  return context;
+}
+
+async function checkFreshInstall(origin) {
+  const context = await launchBrowser();
+  try {
+    const page = context.pages()[0] || await context.newPage();
+    // Keep an existing page short of DOMContentLoaded throughout installation.
+    // Waiting for document_idle here would leave a slow page without Undo.
+    await page.route("**/loading.html", (route) => route.fulfill({
+      contentType: "text/html",
+      body: '<body tabindex="0">Loading<script src="/pending.js"></script>',
+    }));
+    await page.route("**/pending.js", () => {});
+    await page.goto(`${origin}/loading.html`, { waitUntil: "commit" });
+    await page.locator("body").waitFor();
+    await loadUnpackedExtension(context);
+    await triggerToolbarAction(context, page);
+    await page.keyboard.press(undo);
+    await page.waitForTimeout(200);
+    assert.equal(context.pages().length, 1, "An empty session history should do nothing");
+    await closeRestorableTab(context, origin, "fresh-install");
+    assert.equal(await page.evaluate(() => document.readyState), "loading");
+    await page.keyboard.press(undo);
+    await assertRestoredTab(context, "fresh-install", "Install waited for a slow page to finish");
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkOtherPlatform(context, origin) {
+  // Exercise the other shortcut in the real isolated world. OS-native Undo
+  // is tested separately using the host platform's own modifier.
+  const windows = modifier === "Meta";
+  const shortcut = windows ? "Control+z" : "Meta+z";
+  const platform = windows ? "Windows" : "macOS";
+  const page = await context.newPage();
+  const session = await context.newCDPSession(page);
+  try {
+    await session.send("Emulation.setUserAgentOverride", {
+      userAgent: await page.evaluate(() => navigator.userAgent),
+      platform: windows ? "Win32" : "MacIntel",
+      userAgentMetadata: {
+        platform, platformVersion: "", architecture: "", model: "", mobile: false,
+      },
+    });
+    await page.goto(`${origin}/runtime.html`);
+    await closeRestorableTab(context, origin, "other-platform");
+    await page.locator("body").focus();
+    await page.keyboard.press(undo);
+    await page.locator("#application").focus();
+    await page.keyboard.press(shortcut);
+    await assertNoRestore(context, "other-platform");
+    assert.equal(await page.evaluate(() => window.applicationUndoCount), 1);
+    await page.locator("body").focus();
+    await page.keyboard.press(shortcut);
+    await assertRestoredTab(context, "other-platform", `${shortcut} failed with ${platform} reported`);
+  } finally {
+    await session.detach();
+    await page.close();
+  }
+}
+
+async function checkSessionHistory(context, origin, page) {
+  const tab = await context.newPage();
+  const previous = `${origin}/frame.html?previous`;
+  await tab.goto(previous);
+  await tab.goto(`${origin}/runtime.html?closed=with-history`);
+  await tab.close();
+  await page.keyboard.press(undo);
+  const restored = await waitForRestoredTab(context, "with-history");
+  assert.ok(restored, "A tab with history did not reopen");
+  await restored.goBack();
+  assert.equal(restored.url(), previous, "Restoration lost the tab's Back history");
+  await restored.close();
+}
+
 async function run() {
   const { origin, server } = await startFixtureServer();
   const profileDirectory = fs.mkdtempSync(
@@ -32,22 +118,12 @@ async function run() {
   let context;
 
   try {
-    context = await chromium.launchPersistentContext(profileDirectory, {
-      executablePath: chromeBinary,
-      headless: true,
-      ignoreDefaultArgs: ["--disable-extensions"],
-      args: ["--enable-unsafe-extension-debugging"],
-    });
-    context.setDefaultTimeout(10000);
-    context.setDefaultNavigationTimeout(10000);
+    await checkFreshInstall(origin);
+    context = await launchBrowser(profileDirectory);
     const page = context.pages()[0] || (await context.newPage());
     await page.goto(`${origin}/runtime.html`);
     // Install into an already-open document, then exercise upgrade and reload.
     await loadUnpackedExtension(context, extensionDirectory);
-
-    await triggerToolbarAction(context, page);
-    await page.waitForTimeout(200);
-    assert.equal(context.pages().length, 1, "An empty session history should do nothing");
 
     await closeRestorableTab(context, origin, "plain-page");
     await page.locator("body").focus();
@@ -85,6 +161,16 @@ async function run() {
     );
     await reloadRestore.close();
 
+    // Drop the legacy version's isolated world. The new listener must survive
+    // reload and re-enable on a page whose CSP doesn't allow any child frames.
+    await page.reload();
+    const restricted = await context.newPage();
+    await restricted.goto(`${origin}/frame.html?no-frames`);
+    await restricted.evaluate(() => {
+      window.frameAttempts = 0;
+      window.addEventListener("securitypolicyviolation", () => window.frameAttempts++);
+    });
+    await page.bringToFront();
     const sameVersionState = await reloadExtension(
       context,
       extensionDirectory,
@@ -105,27 +191,38 @@ async function run() {
     );
     await sameVersionRestore.close();
 
-    // A disabled extension's recovery frame loads an error page and never
-    // acknowledges repair. Re-enabling must recover without refreshing the site.
+    // No browser profile restart or page refresh between disable and re-enable.
     const extensionId = new URL(context.serviceWorkers()[0].url()).host;
     const extensionsPage = await context.newPage();
     await extensionsPage.goto(`chrome://extensions/?id=${extensionId}`);
+    await closeRestorableTab(context, origin, "re-enabled");
     await setExtensionEnabled(extensionsPage, extensionId, false);
     await page.bringToFront();
-    const recoveryDeadline = Date.now() + 5000;
-    while (!page.frames().some((frame) => frame.url().startsWith("chrome-error:"))) {
-      assert.ok(Date.now() < recoveryDeadline, "No failed recovery frame appeared while disabled");
-      await page.waitForTimeout(50);
-    }
+    await page.keyboard.press(undo);
+    await assertNoRestore(context, "re-enabled");
+    assert.equal(page.frames().length, 2, "CmdZ added a frame while disabled");
     await extensionsPage.bringToFront();
     await setExtensionEnabled(extensionsPage, extensionId, true);
-    await page.bringToFront();
     await waitForShortcutListeners(context);
+    await restricted.bringToFront();
+    await restricted.keyboard.press(undo);
+    await assertRestoredTab(context, "re-enabled", "Recovery failed with frame-src 'none'");
+    assert.equal(await restricted.evaluate(() => window.frameAttempts), 0);
+    assert.equal(restricted.frames().length, 1);
     await extensionsPage.close();
-    await closeRestorableTab(context, origin, "re-enabled");
+    await restricted.close();
+    await page.bringToFront();
+
+    await closeRestorableTab(context, origin, "hidden-undo");
+    const hiddenUndo = page.locator("#hidden-undo");
+    await hiddenUndo.pressSequentially("draft");
+    // Document Undo also applies after moving focus away from the editor.
     await page.locator("body").focus();
     await page.keyboard.press(undo);
-    await assertRestoredTab(context, "re-enabled", "CmdZ did not recover after disable/re-enable");
+    await assertNoRestore(context, "hidden-undo");
+    assert.equal(await hiddenUndo.inputValue(), "");
+    await page.keyboard.press(undo);
+    await assertRestoredTab(context, "hidden-undo", "Hidden Undo blocked the next press");
 
     await closeRestorableTab(context, origin, "hidden-beforeinput");
     const hiddenBeforeInput = page.locator("#hidden-beforeinput");
@@ -269,18 +366,20 @@ async function run() {
     ]) {
       await page.keyboard.press(shortcut);
     }
-    await page.evaluate(() => window.dispatchEvent(new KeyboardEvent("keydown", {
-      key: "z", metaKey: true, ctrlKey: false, bubbles: true,
-    })));
+    await page.evaluate((mac) => window.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "z", metaKey: mac, ctrlKey: !mac, bubbles: true,
+    })), modifier === "Meta");
     await assertNoRestore(context, "other-shortcuts");
 
-    for (const kind of ["srcdoc", "blank", "same-origin", "cross-origin"]) {
+    for (const kind of ["srcdoc", "blank", "same-origin", "cross-origin", "blob", "data"]) {
       const id = `dynamic-${kind}`;
       await page.evaluate(({ id, kind, origin }) => {
         const frame = document.createElement("iframe");
         frame.id = id;
         const markup = '<!doctype html><body tabindex="0"><input id="frame-input"></body>';
         if (kind === "srcdoc") frame.srcdoc = markup;
+        if (kind === "blob") frame.src = URL.createObjectURL(new Blob([markup], { type: "text/html" }));
+        if (kind === "data") frame.src = "data:text/html," + encodeURIComponent(markup);
         if (kind === "same-origin") frame.src = `${origin}/frame.html`;
         if (kind === "cross-origin") frame.src = `${origin.replace("127.0.0.1", "localhost")}/frame.html`;
         document.body.append(frame);
@@ -300,6 +399,9 @@ async function run() {
 
     // The modifier checks include Redo, which can repopulate native history.
     await page.reload();
+    await checkOtherPlatform(context, origin);
+    await checkSessionHistory(context, origin, page);
+
     await closeRestorableTab(context, origin, "worker-restart");
     const worker = context.serviceWorkers().find((item) => item.url().startsWith("chrome-extension://"));
     assert.ok(worker);
@@ -319,14 +421,16 @@ async function run() {
     for (const marker of ["rapid-a", "rapid-b", "rapid-c"]) {
       await closeRestorableTab(context, origin, marker);
     }
+    let active = page;
     const restoredTabs = [];
     for (const marker of ["rapid-c", "rapid-b", "rapid-a"]) {
-      await page.bringToFront();
-      await page.locator("body").focus();
-      await page.keyboard.press(undo);
+      await active.keyboard.press(undo);
       const restored = await waitForRestoredTab(context, marker);
       assert.ok(restored, `Tabs were not restored in closing order: ${marker}`);
       restoredTabs.push(restored);
+      assert.equal(context.pages().length, 1 + restoredTabs.length, "A press reopened extra tabs");
+      assert.equal(await restored.evaluate(() => document.visibilityState), "visible");
+      active = restored;
     }
     for (const restored of restoredTabs) await restored.close();
 
@@ -377,7 +481,7 @@ async function run() {
     await page.keyboard.press(undo);
     await assertRestoredTab(context, "back-navigation", "The shortcut stopped after back navigation");
 
-    console.log("Verified native and canceled Undo, empty histories, custom handlers, repeat, modifiers, dynamic frames, install, released-ZIP upgrade, reload, disable/re-enable, worker restart, tab order, closed-window skipping, toolbar fallbacks, rapid clicks, and back navigation.");
+    console.log("Verified both shortcut mappings, native, hidden and canceled Undo, empty histories, custom handlers, repeat, modifiers, dynamic frames, install, released-ZIP upgrade, reload, disable/re-enable with blocked frames, worker restart, tab order, session history, closed-window skipping, toolbar fallbacks, rapid clicks, and back navigation.");
 
     console.log(
       `CmdZ runtime checks passed in ${path.basename(chromeBinary)} ${
@@ -387,8 +491,8 @@ async function run() {
   } finally {
     await context?.close();
     await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(profileDirectory, { recursive: true, force: true });
-    fs.rmSync(extensionDirectory, { recursive: true, force: true });
+    fs.rmSync(profileDirectory, { recursive: true, force: true, maxRetries: 3 });
+    fs.rmSync(extensionDirectory, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

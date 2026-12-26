@@ -2,24 +2,22 @@
 
 ## Undo opens a tab instead
 
-CmdZ leaves **Command + Z** or **Ctrl + Z** untouched when Chrome reports native
-Undo or the page cancels the shortcut with `preventDefault()`. Some custom
-editors handle Undo privately without canceling the shortcut; extensions cannot
-reliably recognize that case.
+CmdZ leaves **Command + Z** or **Ctrl + Z** to the page when Chrome reports
+a native edit to undo, a native Undo event fires, or the page cancels the
+shortcut. Custom editors can handle Undo privately without any of these
+signals. CmdZ cannot inspect their private histories.
 
-If Undo still opens a tab:
-
-1. Install the latest source from the repository; released ZIPs are snapshots.
-2. Click **Reload** on the CmdZ extension card if you installed it from source.
-3. Try Undo again with focus inside the editor.
+If a tab opens unexpectedly, check that only one copy of CmdZ is enabled at
+`chrome://extensions`. Update to [CmdZ 1.1.0](dist/CmdZ-1.1.0.zip), click
+**Reload** on its extension card and refresh the affected page once. This
+also clears any listeners left in a page by older versions.
 
 ## Closed tab does not reopen
 
-CmdZ automatically attaches its listener to web pages that were already
-open when the extension was installed, and reattaches after an update or reload
-from version 1.0.3 or newer. If you upgrade directly from 1.0.1 or 1.0.2,
-refresh tabs that were already open once; Chrome does not let the new extension
-detach the invalidated listener left by those releases.
+CmdZ automatically attaches to open web pages when installed, updated,
+reloaded or re-enabled. Check that the extension has site access and click
+inside a regular page before pressing the shortcut. CmdZ is disabled in
+Incognito.
 
 Chrome does not allow the page-level listener on the New Tab page, other
 `chrome://` pages, the Chrome Web Store, the omnibox, or browser UI. Local files
@@ -28,24 +26,23 @@ those contexts.
 
 If the CmdZ icon is not visible, open Chrome's **Extensions** menu (the puzzle
 piece beside the address bar) and select **Pin** for CmdZ. Click its toolbar
-icon to restore the most recently closed individual tab; no popup opens.
+icon to restore the most recently closed individual tab directly.
 See [Chrome's extension toolbar instructions](https://support.google.com/chrome/answer/2664769)
 for more details.
 
-You can also use Chrome's built-in reopen-tab shortcut: **Command + Shift + T**
-on macOS, or **Ctrl + Shift + T** on Windows and Linux.
+Chrome's built-in reopen shortcut is **Command + Shift + T** on macOS
+or **Ctrl + Shift + T** on Windows and Linux.
 
-Check that CmdZ has site access at `chrome://extensions`. After an update or
-reload, refresh an affected page once if recovery was blocked by site access or
-the page's frame policy. There is no CmdZ shortcut to assign at
-`chrome://extensions/shortcuts`.
+After granting site access, refresh the affected page once. There is no CmdZ
+shortcut to assign at `chrome://extensions/shortcuts`.
 
 If a native input or content-editable area still has focus but has no remaining
 native edit to undo, CmdZ restores the closed tab. Custom editors maintain their
-own private Undo stacks, which Chrome does not expose to extensions; if one
+own private Undo stacks, which Chrome does not expose to extensions. If one
 continues consuming Undo with an empty stack, use the toolbar icon to restore.
 Chrome's native history can also span multiple fields in a document. CmdZ skips
-closed windows and can only restore individual tabs in Chrome's recent session list.
+closed windows and can only restore individual tabs in Chrome's recent session
+list. If the list is empty or contains only windows, nothing opens.
 
 ## Report a problem
 

@@ -34,7 +34,8 @@ function chromeHarness(overrides = {}) {
   const chromeApi = {
     action: { onClicked: eventChannel() },
     runtime: {
-      onInstalled: eventChannel(),
+      id: "cmdz",
+      getManifest: () => require("../manifest.json"),
       onMessage: eventChannel(),
       onStartup: eventChannel(),
     },
@@ -68,6 +69,9 @@ test("restores the newest recently closed individual tab", async () => {
       async getRecentlyClosed() {
         return [
           { window: { sessionId: "window-session" } },
+          { tab: {} },
+          { tab: { sessionId: "" } },
+          { tab: { sessionId: 123 } },
           { tab: { sessionId: "tab-session" } },
           { tab: { sessionId: "older-tab-session" } },
         ];
@@ -148,191 +152,146 @@ test("a failed restore does not block later requests", async () => {
   assert.equal(await controller.reopenLastClosedTab(), true);
 });
 
-test("routes known runtime messages and ignores unrelated messages", async () => {
-  const harness = chromeHarness({
-    sessions: {
-      async getRecentlyClosed() {
-        return [{ tab: { sessionId: "tab-session" } }];
-      },
-      async restore(sessionId) {
-        harness.restoredSessionIds.push(sessionId);
-      },
+function workerHarness() {
+  const events = new Map();
+  return {
+    addEventListener(name, callback) {
+      assert.equal(events.has(name), false);
+      events.set(name, callback);
     },
+    activate() {
+      let work;
+      events.get("activate")({ waitUntil(task) { work = task; } });
+      assert.ok(work instanceof Promise, "Activation needs to wait for injections");
+      return work;
+    },
+  };
+}
+
+const shortcut = { type: "reopen-last-closed-tab" };
+const sender = { id: "cmdz", tab: { id: 4 } };
+
+function sendShortcut(controller) {
+  return new Promise((resolve) => {
+    assert.equal(controller.handleMessage(shortcut, sender, resolve), true);
   });
-  const controller = createBackgroundController(harness.chromeApi);
-  const restoreResponse = new Promise((resolve) => {
-    assert.equal(
-      controller.handleMessage(
-        { type: "reopen-last-closed-tab" },
-        {},
-        resolve,
-      ),
-      true,
-    );
-  });
-  const repairResponse = new Promise((resolve) => {
-    assert.equal(
-      controller.handleMessage(
-        { type: "repair-shortcut-listener" },
-        { tab: { id: 9 } },
-        resolve,
-      ),
-      true,
-    );
-  });
+}
 
-  assert.deepEqual(await restoreResponse, { restored: true });
-  assert.deepEqual(await repairResponse, { repaired: true });
-  assert.deepEqual(harness.restoredSessionIds, ["tab-session"]);
-  assert.deepEqual(harness.scriptInjections, [
-    {
-      target: { tabId: 9, allFrames: true },
-      files: ["content.js"],
-    },
-  ]);
-  assert.equal(
-    controller.handleMessage({ type: "unrelated" }, {}, () => {}),
-    false,
-  );
-});
-
-test("injects the shortcut listener only into tabs with integer IDs", async () => {
-  const harness = chromeHarness({
-    tabs: {
-      async query() {
-        return [{ id: 4 }, { id: undefined }, { id: 7 }];
-      },
-    },
-  });
-  const controller = createBackgroundController(harness.chromeApi);
-
-  await controller.injectShortcutListenerIntoOpenTabs();
-
-  assert.deepEqual(harness.scriptInjections, [
-    {
-      target: { tabId: 4, allFrames: true },
-      files: ["content.js"],
-    },
-    {
-      target: { tabId: 7, allFrames: true },
-      files: ["content.js"],
-    },
-  ]);
-});
-
-test("coalesces concurrent repairs for the same tab", async () => {
-  const injection = deferred();
-  let injectionCount = 0;
-  const harness = chromeHarness({
-    scripting: {
-      executeScript() {
-        injectionCount += 1;
-        return injection.promise;
-      },
-    },
-  });
-  const controller = createBackgroundController(harness.chromeApi);
-
-  const firstRepair = controller.repairShortcutListener(12);
-  const duplicateRepair = controller.repairShortcutListener(12);
-  let duplicateFinished = false;
-  duplicateRepair.then(() => { duplicateFinished = true; });
-  await new Promise(setImmediate);
-
-  assert.equal(injectionCount, 1);
-  assert.equal(duplicateFinished, false);
-
-  injection.resolve();
-  await Promise.all([firstRepair, duplicateRepair]);
-});
-
-test("duplicate repairs share failure and a later repair can retry", async () => {
-  const injection = deferred();
-  let attempts = 0;
-  const harness = chromeHarness({
-    scripting: {
-      executeScript() {
-        return ++attempts === 1 ? injection.promise : Promise.resolve();
-      },
-    },
-  });
-  const controller = createBackgroundController(harness.chromeApi);
-  const results = Promise.allSettled([
-    controller.repairShortcutListener(12),
-    controller.repairShortcutListener(12),
-  ]);
-  injection.reject(new Error("Tab not ready"));
-  assert.deepEqual((await results).map((result) => result.status), [
-    "rejected", "rejected",
-  ]);
-  await controller.repairShortcutListener(12);
-  assert.equal(attempts, 2);
-});
-
-test("registers each extension event with the background controller", () => {
+test("only messages from this extension in regular browser tabs can restore", async () => {
   const harness = chromeHarness();
-  const controller = installBackground(harness.chromeApi);
-
-  assert.equal(harness.chromeApi.runtime.onInstalled.listeners.length, 1);
-  assert.equal(harness.chromeApi.runtime.onStartup.listeners.length, 1);
-  assert.deepEqual(harness.chromeApi.runtime.onMessage.listeners, [
-    controller.handleMessage,
-  ]);
-  assert.equal(harness.chromeApi.action.onClicked.listeners.length, 1);
+  const controller = createBackgroundController(harness.chromeApi);
+  let queries = 0;
+  harness.chromeApi.sessions.getRecentlyClosed = async () => {
+    queries++;
+    return [{ tab: { sessionId: "valid" } }];
+  };
+  for (const [message, source] of [
+    [null, sender],
+    [{ type: "unrelated" }, sender],
+    [{ type: "repair-shortcut-listener" }, sender],
+    [shortcut, {}],
+    [shortcut, { ...sender, id: "other-extension" }],
+    [shortcut, { ...sender, tab: undefined }],
+    [shortcut, { ...sender, tab: { id: -1 } }],
+    [shortcut, { ...sender, tab: { id: 4, incognito: true } }],
+  ]) {
+    assert.equal(controller.handleMessage(message, source, assert.fail), false);
+  }
+  assert.equal(queries, 0);
+  assert.deepEqual(await sendShortcut(controller), { restored: true });
+  assert.deepEqual(harness.restoredSessionIds, ["valid"]);
 });
 
-test("restricted or closed tabs do not prevent injection into other tabs", async () => {
+test("empty sessions and API failures both close the response channel", async () => {
+  const { chromeApi } = chromeHarness();
+  const controller = createBackgroundController(chromeApi);
+  assert.deepEqual(await sendShortcut(controller), { restored: false });
+  chromeApi.sessions.getRecentlyClosed = async () => { throw new Error("Unavailable"); };
+  assert.deepEqual(await sendShortcut(controller), { restored: false });
+  chromeApi.sessions.getRecentlyClosed = async () => [{ tab: { sessionId: "gone" } }];
+  chromeApi.sessions.restore = async () => { throw new Error("Tab already restored"); };
+  assert.deepEqual(await sendShortcut(controller), { restored: false });
+});
+
+test("toolbar and keyboard requests share the same restore queue", async () => {
+  const { chromeApi, restoredSessionIds } = chromeHarness();
+  const first = deferred();
+  const sessions = ["newest", "older"];
+  chromeApi.sessions.getRecentlyClosed = async () =>
+    sessions.map((sessionId) => ({ tab: { sessionId } }));
+  chromeApi.sessions.restore = async (id) => {
+    restoredSessionIds.push(id);
+    if (id === "newest") await first.promise;
+    assert.equal(sessions.shift(), id);
+  };
+
+  const controller = installBackground(chromeApi, workerHarness());
+  assert.deepEqual(chromeApi.runtime.onMessage.listeners, [controller.handleMessage]);
+  assert.equal(chromeApi.action.onClicked.listeners.length, 1);
+  const click = chromeApi.action.onClicked.listeners[0];
+  click({ incognito: true });
+  click({ id: 7 });
+  const result = sendShortcut(controller);
+  await new Promise(setImmediate);
+  assert.deepEqual(restoredSessionIds, ["newest"]);
+  first.resolve();
+  assert.deepEqual(await result, { restored: true });
+  assert.deepEqual(restoredSessionIds, ["newest", "older"]);
+});
+
+test("activation and startup cover loaded web tabs, ordinary worker wakes do no scanning", async () => {
+  const worker = workerHarness();
+  const queries = [];
+  const { chromeApi, scriptInjections } = chromeHarness({
+    tabs: {
+      async query(options) {
+        queries.push(options);
+        return [{ id: 4 }, { id: undefined }, { id: -1 }, { id: 7 }];
+      },
+    },
+  });
+  installBackground(chromeApi, worker);
+  assert.equal(queries.length, 0);
+  await worker.activate();
+  assert.equal(chromeApi.runtime.onStartup.listeners.length, 1);
+  await chromeApi.runtime.onStartup.listeners[0]();
+  assert.equal(queries.length, 2);
+  for (const query of queries) {
+    assert.deepEqual(query, { discarded: false, url: ["http://*/*", "https://*/*"] });
+  }
+  assert.deepEqual(scriptInjections, [4, 7, 4, 7].map((tabId) => ({
+    target: { tabId, allFrames: true },
+    files: ["content.js"],
+    injectImmediately: true,
+  })));
+});
+
+test("a restricted or closed tab does not block other tabs or trigger a retry", async () => {
   const injected = [];
-  const harness = chromeHarness({
+  const { chromeApi } = chromeHarness({
     tabs: { async query() { return [{ id: 1 }, { id: 2 }, { id: 3 }]; } },
     scripting: {
       async executeScript({ target }) {
-        if (target.tabId === 2) throw new Error("Cannot access a chrome:// URL");
         injected.push(target.tabId);
+        if (target.tabId === 2) throw new Error("Cannot access tab");
       },
     },
   });
-  await createBackgroundController(harness.chromeApi).injectShortcutListenerIntoOpenTabs();
-  assert.deepEqual(injected, [1, 3]);
+  await createBackgroundController(chromeApi).injectShortcutListenerIntoOpenTabs();
+  assert.deepEqual(injected, [1, 2, 3]);
 });
 
-test("runtime requests report API failures without leaving the response open", async () => {
-  const harness = chromeHarness({
-    sessions: { async getRecentlyClosed() { throw new Error("Unavailable"); } },
-    scripting: { async executeScript() { throw new Error("Tab closed"); } },
+test("Chrome versions without injectImmediately still attach to existing tabs", async () => {
+  const { chromeApi, scriptInjections } = chromeHarness({
+    tabs: { async query() { return [{ id: 11 }]; } },
+    scripting: {
+      executeScript(options) {
+        if ("injectImmediately" in options) throw new TypeError("Unexpected property");
+        scriptInjections.push(options);
+        return Promise.resolve([]);
+      },
+    },
   });
-  const controller = createBackgroundController(harness.chromeApi);
-  for (const [type, expected] of [
-    ["reopen-last-closed-tab", { restored: false }],
-    ["repair-shortcut-listener", { repaired: false }],
-  ]) {
-    const response = await new Promise((resolve) => {
-      assert.equal(controller.handleMessage({ type }, { tab: { id: 4 } }, resolve), true);
-    });
-    assert.deepEqual(response, expected);
-  }
-  assert.equal(controller.handleMessage({ type: "repair-shortcut-listener" }, {}, () => {}), false);
-});
-
-test("install and browser startup attach to existing tabs; worker setup alone does not", async () => {
-  let queries = 0;
-  const harness = chromeHarness({
-    tabs: { async query() { queries += 1; return [{ id: 4 }]; } },
-  });
-  installBackground(harness.chromeApi);
-  assert.equal(queries, 0);
-  harness.chromeApi.runtime.onInstalled.listeners[0]();
-  harness.chromeApi.runtime.onStartup.listeners[0]();
-  await new Promise(setImmediate);
-  assert.equal(queries, 2);
-  assert.equal(harness.scriptInjections.length, 2);
-});
-
-test("toolbar clicks restore tabs without any content script or sender", async () => {
-  const harness = chromeHarness();
-  harness.chromeApi.sessions.getRecentlyClosed = async () => [{ tab: { sessionId: "toolbar" } }];
-  installBackground(harness.chromeApi);
-  harness.chromeApi.action.onClicked.listeners[0]();
-  await new Promise(setImmediate);
-  assert.deepEqual(harness.restoredSessionIds, ["toolbar"]);
+  await createBackgroundController(chromeApi).injectShortcutListenerIntoOpenTabs();
+  assert.deepEqual(scriptInjections, [{ target: { tabId: 11, allFrames: true }, files: ["content.js"] }]);
 });

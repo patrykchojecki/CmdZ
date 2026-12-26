@@ -33,7 +33,7 @@ Changes should preserve the project's small footprint and privacy guarantees:
 - no analytics, telemetry, advertising, or network requests;
 - no remotely hosted code or third-party runtime dependencies;
 - no reading or modification of text, field values, or page contents;
-- limit the page-level listener to trusted shortcut and Undo outcome events;
+- limit the listener to trusted shortcut signals, native Undo availability and Undo events;
 - only the minimum Chrome permissions needed to restore tabs and keep the
   page listener attached after extension reloads; and
 - no popup or settings page unless a future requirement clearly justifies one.
@@ -45,33 +45,41 @@ Run the basic checks from the repository root:
 ```sh
 node --check background.js
 node --check content.js
-node --check recovery.js
 node --test tests/*.test.js
 python3 -m json.tool manifest.json >/dev/null
 ```
 
-The automated runtime suite additionally requires an existing `playwright-core`
-installation, `unzip`, and a recent Chrome for Testing binary with
-`Extensions.loadUnpacked` and `Extensions.triggerAction` support. These are test
-tools, not extension dependencies. It uses Playwright's
-installed browser by default; set `PLAYWRIGHT_CORE` or `CHROME_BINARY` when those are in custom
-locations:
+The automated browser suite requires `unzip`, `playwright-core` and a recent
+Chrome for Testing with `Extensions.loadUnpacked` and `Extensions.triggerAction`.
+With those installed, run `node tests/e2e.cjs`. Set `PLAYWRIGHT_CORE` or
+`CHROME_BINARY` for custom locations.
+
+For a clean checkout, you can install the test tools outside the extension
+folder in a POSIX shell.
 
 ```sh
+tools_dir=$(mktemp -d)
+npm install --prefix "$tools_dir" --ignore-scripts playwright-core@1.66.1
+export PLAYWRIGHT_CORE="$tools_dir/node_modules/playwright-core"
+node "$PLAYWRIGHT_CORE/cli.js" install --no-shell chromium
 node tests/e2e.cjs
 ```
 
-The suite uses temporary profiles and local fixtures. It covers native Undo and
-exhausted histories, textarea/password/shadow-DOM inputs, canceled Undo, custom
-handlers, held keys, modifiers, dynamic frames, installation, upgrade from the
-published 1.0.5 ZIP, extension reloads, disable/re-enable, worker restart, tab
-restoration order, skipping closed windows, toolbar fallbacks on restricted pages,
-rapid toolbar clicks, and back navigation.
-The Node tests also exercise concurrent restores, API failures, and recovery cleanup.
+The suite uses temporary profiles and local fixtures. It exercises a fresh
+install on a loading page and an upgrade from the 1.0.6 ZIP. It covers native
+Undo, hidden or canceled events, exhausted history, custom handlers, held
+keys, keyboard modifiers, child frames, reload, re-enable with frames blocked,
+worker restart, tab order, navigation history, skipping closed windows and
+toolbar fallbacks. Each run also checks the other shortcut by changing the
+platform Chrome reports to a test page.
+
+[The test workflow](.github/workflows/test.yml) runs the suite on macOS,
+Windows and Linux so that native editing behavior is covered on each OS.
+Playwright is used only for testing and stays outside the extension folder.
 
 To verify a release ZIP, extract it to a temporary directory and point
 `CMDZ_EXTENSION_DIR` at that directory when running `node tests/e2e.cjs`. The
-suite upgrades the installed 1.0.5 release to those exact extracted files.
+suite upgrades the installed 1.0.6 release to those exact extracted files.
 
 Manually verify behavior that depends on the OS, browser UI, or real editors:
 
@@ -90,8 +98,8 @@ Manually verify behavior that depends on the OS, browser UI, or real editors:
    verify native browser behavior and use the toolbar to restore a closed tab.
 6. Leave pages and frames open across installation, update, reload, disable/enable,
    and a full browser restart with session restore. Check a previously hidden tab
-   after returning to it. If site access or a frame policy blocks recovery,
-   refreshing the page once should attach the listener.
+   after returning to it. After granting new site access, refresh the page once.
+   Check that CmdZ adds no frames or timers while idle.
 7. On the oldest supported Chrome version (96), repeat native Undo, empty-history
    restore, and reload checks; current Chrome for Testing does not verify that baseline.
 

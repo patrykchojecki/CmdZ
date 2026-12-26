@@ -17,23 +17,22 @@ test("loads the undo-safe listener in web pages and editable child frames", () =
       js: ["content.js"],
       all_frames: true,
       match_about_blank: true,
+      match_origin_as_fallback: true,
       run_at: "document_start",
     },
   ]);
 });
 
-test("can reattach the listener after an extension reload", () => {
+test("keeps access limited to web pages and exposes no extension resources", () => {
   assert.deepEqual(manifest.permissions, ["sessions", "scripting"]);
   assert.deepEqual(manifest.host_permissions, [
     "http://*/*",
     "https://*/*",
   ]);
-  assert.deepEqual(manifest.web_accessible_resources, [
-    {
-      resources: ["recovery.html"],
-      matches: ["http://*/*", "https://*/*"],
-    },
-  ]);
+  assert.equal(manifest.web_accessible_resources, undefined);
+  assert.equal(manifest.externally_connectable, undefined);
+  assert.equal(manifest.incognito, "not_allowed");
+  assert.equal(manifest.chrome_url_overrides, undefined);
 });
 
 test("provides a toolbar fallback where content scripts cannot run", () => {
@@ -46,13 +45,13 @@ test("provides a toolbar fallback where content scripts cannot run", () => {
 test("MV3 entry points and declared resources exist in the package source", () => {
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.minimum_chrome_version, "96");
+  assert.ok(manifest.description.length <= 132);
+  assert.match(manifest.description, /Command\+Z.*Ctrl\+Z/);
   assert.match(manifest.version, /^\d+\.\d+\.\d+(\.\d+)?$/);
   const files = [
     manifest.background.service_worker,
     ...manifest.content_scripts.flatMap((script) => script.js),
-    ...manifest.web_accessible_resources.flatMap((resource) => resource.resources),
     ...Object.values(manifest.icons),
-    "recovery.js",
   ];
   for (const file of files) {
     assert.ok(fs.statSync(path.join(__dirname, "..", file)).size > 0, file);

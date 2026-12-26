@@ -19,7 +19,6 @@ fi
 
 node --check "$PROJECT_DIR/background.js"
 node --check "$PROJECT_DIR/content.js"
-node --check "$PROJECT_DIR/recovery.js"
 node --test "$PROJECT_DIR/tests/"*.test.js
 python3 -m json.tool "$PROJECT_DIR/manifest.json" >/dev/null
 
@@ -28,12 +27,10 @@ PACKAGE_DIR=$(mktemp -d "$PROJECT_DIR/dist/.package.XXXXXX")
 trap 'rm -rf "$PACKAGE_DIR"' EXIT HUP INT TERM
 cd "$PROJECT_DIR"
 
-zip "$PACKAGE_DIR/extension.zip" \
+zip -X "$PACKAGE_DIR/extension.zip" \
   manifest.json \
   background.js \
   content.js \
-  recovery.html \
-  recovery.js \
   icons/icon-16.png \
   icons/icon-32.png \
   icons/icon-48.png \

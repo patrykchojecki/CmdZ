@@ -11,8 +11,6 @@ const currentExtensionFiles = [
   "manifest.json",
   "background.js",
   "content.js",
-  "recovery.html",
-  "recovery.js",
   "icons",
 ];
 
@@ -109,6 +107,9 @@ function startFixtureServer() {
 
     try {
       const body = fs.readFileSync(filePath);
+      if (requestUrl.searchParams.has("no-frames")) {
+        response.setHeader("Content-Security-Policy", "frame-src 'none'");
+      }
       response.writeHead(200, { "content-type": contentType(filePath) });
       response.end(body);
     } catch {
@@ -168,13 +169,13 @@ function createUpgradeableExtensionDirectory() {
   );
   // Exercise the actual previously shipped ZIP, including its recovery code.
   execFileSync("unzip", [
-    "-q", path.join(__dirname, "../dist/CmdZ-1.0.5.zip"), "-d", extensionDirectory,
+    "-q", path.join(__dirname, "../dist/CmdZ-1.0.6.zip"), "-d", extensionDirectory,
   ]);
 
   return extensionDirectory;
 }
 
-async function loadUnpackedExtension(context, extensionDirectory) {
+async function loadUnpackedExtension(context, extensionDirectory = projectDirectory) {
   const browser = context.browser();
   assert.ok(browser, "Playwright did not expose the Chrome browser session");
   const session = await browser.newBrowserCDPSession();
@@ -204,6 +205,7 @@ async function waitForShortcutListeners(context) {
       const results = await Promise.all(tabs.map((tab) =>
         chrome.scripting.executeScript({
           target: { tabId: tab.id },
+          injectImmediately: true,
           func: () => Boolean(globalThis.__cmdzShortcutListener),
         }),
       ));
@@ -276,7 +278,13 @@ async function reloadExtension(context, extensionDirectory) {
   });
 
   copyProjectFiles(extensionDirectory, currentExtensionFiles);
+  for (const removed of ["recovery.html", "recovery.js"]) {
+    fs.rmSync(path.join(extensionDirectory, removed), { force: true });
+  }
 
+  const started = context.waitForEvent("serviceworker", (worker) =>
+    worker.url() === serviceWorker.url(),
+  );
   await extensionsPage.evaluate((id) => {
     const manager = document.querySelector("extensions-manager");
     const itemList = manager.shadowRoot.querySelector("extensions-item-list");
@@ -284,7 +292,8 @@ async function reloadExtension(context, extensionDirectory) {
     item.shadowRoot.querySelector("#dev-reload-button").click();
   }, extensionId);
 
-  await new Promise((resolve) => setTimeout(resolve, 2000));
+  await started;
+  await waitForShortcutListeners(context);
   const extensionState = await extensionsPage.evaluate((id) => {
     const manager = document.querySelector("extensions-manager");
     const itemList = manager.shadowRoot.querySelector("extensions-item-list");
@@ -302,6 +311,7 @@ async function reloadExtension(context, extensionDirectory) {
   }, extensionId);
   await extensionsPage.close();
   assert.equal(extensionState?.state, "ENABLED", JSON.stringify(extensionState));
+  assert.equal(extensionState.version, require(path.join(projectDirectory, "manifest.json")).version);
   assert.deepEqual(extensionState.manifestErrors, []);
   assert.deepEqual(extensionState.runtimeWarnings, []);
   return extensionState;

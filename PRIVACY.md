@@ -1,32 +1,30 @@
 # CmdZ Privacy Policy
 
-Effective date: July 23, 2026
+Effective December 26, 2026
 
-CmdZ is a Chrome extension whose single purpose is to reopen the most recently
-closed individual tab when the platform's normal Undo shortcut has no page-level
-Undo action to handle. The extension works across desktop operating systems; its **Command + Z** behavior is inspired by Safari on macOS.
+CmdZ reopens the most recently closed individual Chrome tab when the
+current page leaves the Undo shortcut unused.
 
 ## Data handled
 
 CmdZ uses Chrome's `sessions` permission to request the browser's recently closed session list. Chrome may include session identifiers and browsing metadata such as tab titles and URLs in that response. CmdZ uses only the information necessary to identify the newest closed individual tab and ask Chrome to restore it.
 
-CmdZ also runs a small local shortcut listener on HTTP and HTTPS pages. When
-the user presses **Command + Z** or **Ctrl + Z**, the listener checks the
-trusted key and modifier state, whether the page prevented the shortcut, and
-whether Chrome emitted a `historyUndo` `beforeinput` or `input` event. It does
-not read typed text, field values, document contents, focused elements, or
-unrelated keystrokes.
+CmdZ runs a local shortcut listener on HTTP and HTTPS pages and their eligible
+frames. It checks modifiers before looking for the Z key. For a trusted Undo
+shortcut, it checks whether Chrome reports that a native edit can be undone,
+whether the page canceled the shortcut and whether Chrome emitted a
+`historyUndo` event. The native availability check returns a yes or no answer.
+CmdZ never reads typed text, field values, focused elements or document content.
+For an unused shortcut, the listener sends only a fixed restore instruction
+to the extension worker. CmdZ is disabled in Incognito.
 
 ## Collection, storage, and sharing
 
-All processing happens transiently and locally in the user's browser. CmdZ:
+All processing happens transiently and locally in the user's browser.
 
-- does not store browsing or session data;
-- does not store shortcut or editing-context data;
-- does not transmit data over a network;
-- does not use analytics, tracking, advertising, or cookies;
-- does not sell or share user data with third parties; and
-- does not allow the developer or any other person to access user data.
+- CmdZ stores no browsing, session, shortcut or editing data.
+- It makes no network requests and uses no analytics, tracking, advertising or cookies.
+- It never sells or shares data with third parties. The developer has no access to user data.
 
 Because no user data is retained, there is no stored user data to access, export, correct, or delete.
 
@@ -35,17 +33,14 @@ Because no user data is retained, there is no stored user data to access, export
 The `sessions` permission is the narrowest Chrome permission that can restore a
 recently closed tab.
 
-The `scripting` permission and HTTP/HTTPS site access let CmdZ attach or
-reattach its packaged shortcut listener to open pages after installation,
-update, or reload. CmdZ never downloads or executes remote code.
+The `scripting` permission and HTTP/HTTPS site access let CmdZ attach its
+packaged listener to open web pages on installation, activation and browser
+startup. Chrome also loads the listener in eligible frames created by these
+pages, including related `about:`, `blob:` and `data:` frames. The listener
+leaves page content unchanged. CmdZ never downloads or executes remote code.
 
-CmdZ's shortcut listener runs on HTTP and HTTPS pages because a browser-scoped
-extension command would consume Undo before a web editor could receive it. The
-listener uses page access only to observe whether the trusted shortcut produced
-an Undo intention or was canceled by the page. It does not inspect text, field
-values, focused elements, or document contents, and never changes page text or
-field values. A hidden extension-owned recovery frame may briefly load after CmdZ itself is reloaded;
-it can only request that the packaged listener be reattached to the same tab.
+CmdZ observes Undo in the page because a browser-wide shortcut would take
+the keystroke away from web editors.
 
 ## Limited Use disclosure
 

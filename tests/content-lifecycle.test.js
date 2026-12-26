@@ -5,247 +5,122 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../content.js"), "utf8");
-const recoverySource = fs.readFileSync(path.join(__dirname, "../recovery.js"), "utf8");
 
-function eventTarget() {
+function harness() {
   const listeners = new Map();
-  return {
-    listeners,
-    addEventListener(type, listener, capture = false) {
-      const key = `${type}:${capture}`;
-      if (!listeners.has(key)) listeners.set(key, new Set());
-      listeners.get(key).add(listener);
+  const window = {
+    addEventListener(type, listener, capture) {
+      assert.equal(capture, true);
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(listener);
     },
-    removeEventListener(type, listener, capture = false) {
-      listeners.get(`${type}:${capture}`)?.delete(listener);
+    removeEventListener(type, listener, capture) {
+      assert.equal(capture, true);
+      listeners.get(type)?.delete(listener);
     },
     dispatch(type, event = {}) {
-      for (const capture of [true, false]) {
-        for (const listener of [...(listeners.get(`${type}:${capture}`) || [])]) {
-          listener(event);
-        }
-      }
+      for (const listener of listeners.get(type) || []) listener(event);
     },
   };
-}
-
-function harness({ visible = true, child = false } = {}) {
-  const window = eventTarget();
-  window.top = child ? {} : window;
-  const frames = [];
   const timeouts = [];
-  const intervals = new Set();
   const messages = [];
-  let now = 0;
-  const document = {
-    ...eventTarget(),
-    visibilityState: visible ? "visible" : "hidden",
-    documentElement: { append(frame) { frame.isConnected = true; frames.push(frame); } },
-    createElement() {
-      return {
-        contentWindow: {},
-        setAttribute() {},
-        remove() { this.isConnected = false; },
-      };
-    },
-  };
+  const document = {};
   const runtime = {
     id: "cmdz",
-    // Node does not register chrome-extension as an origin-bearing scheme.
-    getURL: () => "https://cmdz.test/recovery.html",
-    sendMessage(message, callback) { messages.push(message); callback?.(); },
+    sendMessage(message, callback) {
+      messages.push(message.type);
+      callback();
+    },
   };
   const context = vm.createContext({
-    window, document, chrome: { runtime }, URL,
-    Date: { now: () => now },
+    window, document, chrome: { runtime },
     navigator: { platform: "MacIntel" },
-    setTimeout: (callback) => timeouts.push(callback),
-    setInterval: (callback) => { intervals.add(callback); return callback; },
-    clearInterval: (callback) => intervals.delete(callback),
+    setTimeout(callback, delay) {
+      assert.equal(delay, 0);
+      timeouts.push(callback);
+    },
   });
   return {
-    context, window, document, runtime, frames, intervals, messages,
+    window, document, runtime, listeners, messages, timeouts,
     install() { vm.runInContext(source, context); },
     keydown() {
       window.dispatch("keydown", { key: "z", metaKey: true, isTrusted: true });
     },
     flush() { while (timeouts.length) timeouts.shift()(); },
-    tick() { for (const callback of [...intervals]) callback(); },
-    advance(ms) { now += ms; this.tick(); },
   };
 }
 
-test("input historyUndo protects edits when beforeinput was not observed", () => {
+test("installation is idle and repeated injection preserves one pending press", () => {
   const h = harness();
   h.install();
+  assert.equal(h.timeouts.length, 0);
+  assert.deepEqual(h.messages, []);
   h.keydown();
-  h.window.dispatch("input", { inputType: "historyUndo", isTrusted: true });
+  h.install();
   h.flush();
-  assert.equal(h.messages.length, 0);
-  h.keydown();
-  h.flush();
-  assert.equal(h.messages.length, 1);
+  assert.deepEqual(h.messages, ["reopen-last-closed-tab"]);
+  for (const listeners of h.listeners.values()) assert.equal(listeners.size, 1);
 });
 
-test("reinjection cancels pending work and leaves exactly one listener", () => {
+test("Chrome's native Undo availability protects edits even when both input events are hidden", () => {
   const h = harness();
+  let available = true;
+  const queries = [];
+  h.document.queryCommandEnabled = (name) => {
+    queries.push(name);
+    return available;
+  };
   h.install();
+  h.window.dispatch("keydown", { key: "a", isTrusted: true });
   h.keydown();
-  h.install();
-  h.flush();
-  assert.equal(h.messages.length, 0);
+  assert.equal(h.timeouts.length, 0);
+  available = false;
   h.keydown();
   h.flush();
-  assert.equal(h.messages.length, 1);
-  assert.equal(h.intervals.size, 1);
-  for (const listeners of h.window.listeners.values()) assert.equal(listeners.size, 1);
+  assert.deepEqual(queries, ["undo", "undo"]);
+  assert.deepEqual(h.messages, ["reopen-last-closed-tab"]);
 });
 
-test("hidden tabs and child frames do not poll for recovery", () => {
-  for (const options of [{ visible: false }, { child: true }]) {
-    const h = harness(options);
+test("without an Undo query the listener still respects either native event", () => {
+  for (const type of ["beforeinput", "input"]) {
+    const h = harness();
+    if (type === "input") h.document.queryCommandEnabled = () => { throw new Error("Unavailable"); };
     h.install();
-    assert.equal(h.intervals.size, 0);
+    h.keydown();
+    h.window.dispatch(type, { inputType: "historyUndo", isTrusted: true });
+    h.flush();
+    assert.equal(h.messages.length, 0);
+    h.keydown();
+    h.flush();
+    assert.equal(h.messages.length, 1);
   }
-  const h = harness();
-  h.install();
-  h.document.visibilityState = "hidden";
-  h.document.dispatch("visibilitychange");
-  assert.equal(h.intervals.size, 0);
-  h.runtime.id = undefined;
-  h.document.visibilityState = "visible";
-  h.document.dispatch("visibilitychange");
-  assert.equal(h.intervals.size, 1);
-  assert.equal(h.frames.length, 1);
 });
 
-test("stale scripts fail quietly and recovery verifies both origin and source", () => {
+test("pagehide cancels all deferred presses and Back leaves the listener usable", () => {
   const h = harness();
   h.install();
-  h.runtime.id = undefined;
+  h.keydown();
+  h.keydown();
+  h.window.dispatch("pagehide", { persisted: true });
+  h.window.dispatch("pageshow", { persisted: true });
   h.keydown();
   h.flush();
-  assert.equal(h.messages.length, 0);
-  h.tick();
-  const frame = h.frames[0];
-  for (const event of [
-    { origin: "https://page.test", source: frame.contentWindow },
-    { origin: "https://cmdz.test", source: {} },
+  assert.deepEqual(h.messages, ["reopen-last-closed-tab"]);
+});
+
+test("a stale extension context detaches without polling, DOM changes or errors", () => {
+  for (const invalidate of [
+    (runtime) => { runtime.id = undefined; },
+    (runtime) => { runtime.sendMessage = () => { throw new Error("Invalidated"); }; },
   ]) {
-    h.window.dispatch("message", { ...event, data: "cmdz-shortcut-listener-recovered" });
-    assert.equal(frame.isConnected, true);
+    const h = harness();
+    h.install();
+    h.keydown();
+    invalidate(h.runtime);
+    assert.doesNotThrow(() => h.flush());
+    h.keydown();
+    assert.equal(h.timeouts.length, 0);
+    assert.equal(h.messages.length, 0);
+    for (const listeners of h.listeners.values()) assert.equal(listeners.size, 0);
   }
-  h.window.dispatch("message", {
-    origin: "https://cmdz.test", source: frame.contentWindow,
-    data: "cmdz-shortcut-listener-recovered",
-  });
-  assert.equal(frame.isConnected, false);
-  assert.equal(h.intervals.size, 0);
-  for (const listeners of h.window.listeners.values()) assert.equal(listeners.size, 0);
-  h.document.dispatch("visibilitychange");
-  assert.equal(h.intervals.size, 0);
-});
-
-test("failed recovery is retried instead of permanently disabling recovery", () => {
-  const h = harness();
-  h.install();
-  h.runtime.id = undefined;
-  h.tick();
-  const frame = h.frames[0];
-  h.window.dispatch("message", {
-    origin: "https://cmdz.test", source: frame.contentWindow,
-    data: "cmdz-shortcut-listener-recovery-failed",
-  });
-  assert.equal(frame.isConnected, false);
-  h.tick();
-  assert.equal(h.frames.length, 2);
-});
-
-test("extension teardown during sendMessage does not throw", () => {
-  const h = harness();
-  h.install();
-  h.runtime.sendMessage = () => { throw new Error("Extension context invalidated"); };
-  h.keydown();
-  assert.doesNotThrow(() => h.flush());
-});
-
-test("unresponsive recovery frames time out and retry within a bounded budget", () => {
-  const h = harness();
-  h.install();
-  h.runtime.id = undefined;
-  h.tick();
-  h.advance(4999);
-  assert.equal(h.frames.length, 1);
-  h.advance(1);
-  assert.equal(h.frames[0].isConnected, false);
-  assert.equal(h.frames.length, 2);
-  h.advance(5000);
-  assert.equal(h.frames.length, 3);
-  h.advance(5000);
-  assert.equal(h.frames[2].isConnected, false);
-  assert.equal(h.intervals.size, 0);
-
-  h.document.visibilityState = "hidden";
-  h.document.dispatch("visibilitychange");
-  h.document.visibilityState = "visible";
-  h.document.dispatch("visibilitychange");
-  assert.equal(h.frames.length, 4);
-  assert.equal(h.intervals.size, 1);
-});
-
-test("a removed recovery frame counts as a failed attempt", () => {
-  const h = harness();
-  h.install();
-  h.runtime.id = undefined;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    h.tick();
-    h.frames[attempt].remove();
-  }
-  h.tick();
-  assert.equal(h.frames.length, 3);
-  assert.equal(h.intervals.size, 0);
-});
-
-test("recovery acknowledges only a successful repair response", () => {
-  for (const [response, lastError, expected] of [
-    [{ repaired: true }, undefined, "cmdz-shortcut-listener-recovered"],
-    [{ repaired: false }, undefined, "cmdz-shortcut-listener-recovery-failed"],
-    [undefined, undefined, "cmdz-shortcut-listener-recovery-failed"],
-    [{ repaired: true }, { message: "Connection lost" }, "cmdz-shortcut-listener-recovery-failed"],
-  ]) {
-    const messages = [];
-    vm.runInNewContext(recoverySource, {
-      chrome: { runtime: {
-        lastError,
-        sendMessage(message, callback) {
-          assert.equal(message.type, "repair-shortcut-listener");
-          callback(response);
-        },
-      } },
-      window: { parent: { postMessage: (message) => messages.push(message) } },
-    });
-    assert.deepEqual(messages, [expected]);
-  }
-});
-
-test("persistent recovery failure stops polling until the tab becomes visible again", () => {
-  const h = harness();
-  h.install();
-  h.runtime.id = undefined;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    h.tick();
-    h.window.dispatch("message", {
-      origin: "https://cmdz.test", source: h.frames[attempt].contentWindow,
-      data: "cmdz-shortcut-listener-recovery-failed",
-    });
-  }
-  assert.equal(h.intervals.size, 0);
-  h.tick();
-  assert.equal(h.frames.length, 3);
-  h.document.visibilityState = "hidden";
-  h.document.dispatch("visibilitychange");
-  h.document.visibilityState = "visible";
-  h.document.dispatch("visibilitychange");
-  assert.equal(h.frames.length, 4);
-  assert.equal(h.intervals.size, 1);
 });

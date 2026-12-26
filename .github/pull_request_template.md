@@ -9,7 +9,7 @@ Link the related issue, if one exists.
 ## Validation
 
 - [ ] `node --check background.js`
-- [ ] `node --check content.js` and `node --check recovery.js`
+- [ ] `node --check content.js`
 - [ ] `node --test tests/*.test.js`
 - [ ] `python3 -m json.tool manifest.json >/dev/null`
 - [ ] `node tests/e2e.cjs` (or explain why unavailable)

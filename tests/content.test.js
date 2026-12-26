@@ -29,11 +29,12 @@ function beforeInputEvent(properties = {}) {
   };
 }
 
-function controllerHarness(platform = "macOS") {
+function controllerHarness(platform = "macOS", canUndo = () => false) {
   const scheduled = [];
   let restoreCount = 0;
   const controller = createShortcutController({
     platform,
+    canUndo,
     restore: () => {
       restoreCount += 1;
     },
@@ -226,4 +227,55 @@ test("platform shortcuts accept Caps Lock but reject extra modifiers", () => {
     harness.flush();
     assert.equal(harness.restoreCount, 1, platform);
   }
+});
+
+test("uses logical Z on alternate layouts and virtual Z for a non-Latin character", () => {
+  for (const [platform, modifier] of [["MacIntel", { metaKey: true }], ["Win32", { ctrlKey: true }]]) {
+    const matches = (properties) => isUndoShortcut(keyEvent({ ...modifier, ...properties }), platform);
+    assert.equal(matches({ key: "z", code: "KeyY" }), true);
+    assert.equal(matches({ key: "Z", code: "KeyW" }), true);
+    assert.equal(matches({ key: "я", code: "KeyZ", keyCode: 90 }), true);
+    assert.equal(matches({ key: "y", code: "KeyZ", keyCode: 89 }), false);
+    assert.equal(matches({ key: "w", code: "KeyZ" }), false);
+    assert.equal(matches({ key: "Dead", code: "KeyZ", keyCode: 90 }), false);
+    assert.equal(matches({ key: "я", keyCode: 229 }), false);
+  }
+});
+
+test("ordinary typing and unrelated input never read text or query Undo", () => {
+  const harness = controllerHarness("Win32", assert.fail);
+  const event = keyEvent();
+  Object.defineProperty(event, "key", { get: assert.fail });
+  harness.controller.handleKeydown(event);
+  harness.controller.handleInput({ isTrusted: true, get inputType() { assert.fail(); } });
+  harness.controller.handleKeydown(keyEvent({ ctrlKey: true, defaultPrevented: true }));
+  harness.controller.handleKeydown(keyEvent({ ctrlKey: true, isTrusted: undefined }));
+  assert.equal(harness.scheduledCount, 0);
+});
+
+test("a rapid series of presses can undo, restore, cancel, and restore independently", () => {
+  const harness = controllerHarness("Win32");
+  const press = () => {
+    const event = keyEvent({ ctrlKey: true });
+    harness.controller.handleKeydown(event);
+    return event;
+  };
+  press();
+  harness.controller.handleInput(beforeInputEvent());
+  press();
+  press().defaultPrevented = true;
+  press();
+  harness.flush();
+  assert.equal(harness.restoreCount, 2);
+});
+
+test("a native Undo on the next press cannot cancel a queued tab restore", () => {
+  let available = false;
+  const harness = controllerHarness("macOS", () => available);
+  harness.controller.handleKeydown(keyEvent({ metaKey: true }));
+  available = true;
+  harness.controller.handleKeydown(keyEvent({ metaKey: true }));
+  harness.controller.handleInput(beforeInputEvent());
+  harness.flush();
+  assert.equal(harness.restoreCount, 1);
 });
